@@ -28,10 +28,13 @@ function csvText(day,events) {
   const rows=[['日期','周期','股票代码','名称','市场','涨跌幅(%)','买入额(元)','卖出额(元)','榜单净额(元)','换手率(%)','上榜原因'],...events.map(e=>[day,e.period==='daily'?'单日':'累计',e.code,e.name,e.market,e.change,e.buy_total,e.sell_total,e.net,e.turnover,e.reasons.join('；')])];
   return '\ufeff'+rows.map(r=>r.map(cell).join(',')).join('\r\n');
 }
-if(typeof module !== 'undefined') module.exports={fmt,money,esc,anonymous,comparable,seatStats,csvText};
+function previousSession(day,dates) {
+  return day ? dates.filter(d=>d<day).sort().at(-1)||null : null;
+}
+if(typeof module !== 'undefined') module.exports={fmt,money,esc,anonymous,comparable,seatStats,csvText,previousSession};
 if(typeof document !== 'undefined') {
 const $=id=>document.getElementById(id);
-let state={day:null,defaultDate:null,follow:true,period:'daily',data:null,selected:null,loading:false,version:0};
+let state={day:null,defaultDate:null,dates:[],follow:true,period:'daily',data:null,selected:null,loading:false,version:0};
 let watched;
 try{watched=new Set(JSON.parse(localStorage.getItem('lhb-watch-v1')||'[]'));}catch{watched=new Set();}
 function noteKey(e){return 'lhb-note-v1:'+state.day+':'+e.id;}
@@ -76,12 +79,18 @@ function renderSeats(list){
   $('seat-body').innerHTML=rows.length?rows.map(r=>`<tr><td>${watchButton({seat_id:r.key,name:r.name})}<button class="seat-name" data-seat="${esc(r.name)}">${esc(r.name)}</button></td><td>${r.count}</td><td>${money(r.buy)}<div class="bar" style="width:${Math.max(0,(r.buy||0)/max*100)}%"></div></td><td>${money(r.sell)}</td><td class="${sign(r.buy==null||r.sell==null?null:r.buy-r.sell)}">${money(r.buy==null||r.sell==null?null:r.buy-r.sell)}</td><td>${r.stocks.map(s=>`${esc(s.name)} ${s.code}`).join(' · ')}</td></tr>`).join(''):'<tr><td colspan="6" class="empty">当前筛选暂无可统计的营业部。</td></tr>';
 }
 async function json(url,options){const r=await fetch(url,{cache:'no-store',...options});const b=await r.json();if(!r.ok)throw Error(b.error||'请求失败');return b;}
+function dateControls(){
+  const previous=previousSession(state.day,state.dates);
+  $('previous').disabled=!previous;
+  $('previous').title=previous?'查看 '+previous:state.day?'已到30日窗口最早交易日':'正在读取交易日历';
+}
 async function loadDay(day,clear=true){
   if(!day)return;
   const version=++state.version;
   if(clear){state.day=day;state.data=null;state.selected=null;render();}
   if(clear) window.dispatchEvent(new CustomEvent('lhb-date',{detail:{day}}));
   $('date').value=day;$('display-date').textContent=day;$('mode-label').textContent=state.follow?'上一交易日':'历史复盘';
+  dateControls();
   try{
     const result=await json('/api/day?date='+encodeURIComponent(day));
     if(version!==state.version)return;
@@ -93,11 +102,12 @@ async function loadDay(day,clear=true){
     if(changed||clear)render();
   }catch(e){if(version===state.version){status(e.message,true);$('refresh').disabled=false;state.loading=false;}}
 }
-async function meta(){
-  const m=await json('/api/meta');state.defaultDate=m.default_date;
+async function meta(loadDefault=true){
+  const m=await json('/api/meta');state.defaultDate=m.default_date;state.dates=m.dates||[];
   if(m.dates?.length){$('date').min=m.dates[m.dates.length-1];$('date').max=m.dates[0];}
+  dateControls();
   if(m.error)status(m.error,true);
-  if(state.follow&&m.default_date&&state.day!==m.default_date)await loadDay(m.default_date);
+  if(loadDefault&&state.follow&&m.default_date&&state.day!==m.default_date)await loadDay(m.default_date);
 }
 document.addEventListener('click',event=>{
   const watch=event.target.closest('[data-watch]');
@@ -109,7 +119,8 @@ document.addEventListener('click',event=>{
 ['search','market','sort','watch-only','seat-sort','seat-watch'].forEach(id=>$(id).addEventListener(id==='search'?'input':'change',render));
 $('clear').onclick=()=>{$('search').value='';$('market').value='';$('watch-only').checked=false;render();};
 $('go-date').onclick=()=>{if(!$('date').value||!$('date').reportValidity())return;state.follow=false;loadDay($('date').value);};
-$('latest').onclick=async()=>{state.follow=true;try{await meta();if(state.defaultDate)await loadDay(state.defaultDate);}catch(e){status(e.message,true);}};
+$('previous').onclick=()=>{const day=previousSession(state.day,state.dates);if(!day)return;state.follow=false;loadDay(day);};
+$('latest').onclick=async()=>{state.follow=true;try{await meta(false);if(state.defaultDate)await loadDay(state.defaultDate);}catch(e){status(e.message,true);}};
 $('refresh').onclick=async()=>{if(!state.day)return;try{await json('/api/refresh?date='+state.day,{method:'POST'});await loadDay(state.day,false);}catch(e){status(e.message,true);}};
 $('export').onclick=()=>{
   const url=URL.createObjectURL(new Blob([csvText(state.day,filtered())],{type:'text/csv;charset=utf-8'}));

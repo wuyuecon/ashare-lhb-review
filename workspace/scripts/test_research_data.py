@@ -13,6 +13,20 @@ class ResearchTests(unittest.TestCase):
         self.days=r.trade_days('2026-11-19',43)
         self.window=self.days[-30:]
 
+    def test_atomic_save_retries_temporary_file_lock(self):
+        replace=Path.replace
+        attempts=[]
+        def transient(source,target):
+            attempts.append(target)
+            if len(attempts)==1:raise PermissionError('temporarily locked')
+            return replace(source,target)
+        with tempfile.TemporaryDirectory() as tmp,patch.object(Path,'replace',transient),patch.object(r.time,'sleep'):
+            path=Path(tmp)/'sync.json'
+            path.write_text('{"running":false}','utf-8')
+            r.save(path,dict(running=True))
+            self.assertEqual(r.read(path),dict(running=True))
+            self.assertEqual(len(attempts),2)
+
     def test_thirty_actual_sessions(self):
         self.assertEqual(r.WINDOW,30)
         self.assertEqual(r.trade_days('2026-11-19'),self.window)
@@ -75,6 +89,39 @@ class ResearchTests(unittest.TestCase):
         for entry in trajectory['entries']:
             for key in ('open','high','low','close'):
                 self.assertEqual(entry['context'][key],expected[entry['date']][key])
+
+    def test_study_thirty_days_matches_review_and_excludes_future(self):
+        days=r.trade_days('2026-11-19',30)
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            for day in days:
+                r.save(root/f'{day}.json',dict(date=day,events=[]))
+            study=r.build_trajectory('600001',days[-1],days[-1],cache=root)
+            self.assertEqual(study['dates'],days)
+            self.assertEqual(study['complete_days'],30)
+            self.assertTrue(all(e['record_available'] and not e['events'] for e in study['entries']))
+            self.assertEqual(r.load_inputs(days[-1],root)[0],days[-30:])
+            history=r.build_trajectory('600001',days[-2],days[-1],cache=root)
+            self.assertEqual(history['dates'],days[:-1])
+
+    def test_sync_retains_thirty_days_and_preserves_old_cache_on_failure(self):
+        days=r.trade_days('2026-11-19',31)
+        for fail in (False,True):
+            with self.subTest(fail=fail),tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp)
+                r.save(root/f'{days[0]}.json',dict(date=days[0],events=[]))
+                r.save(root/'notes.json',dict(text='keep'))
+                def collect(day):
+                    if fail and day==days[1]:raise ValueError('offline')
+                    return dict(date=day,events=[]),dict(daily=[],buy=[],sell=[])
+                with patch.object(r,'collect',side_effect=collect),patch.object(r,'fetch_pool',side_effect=lambda d:dict(date=d,status='missing')):
+                    store=r.ResearchStore(root)
+                    store.sync(days[-1])
+                self.assertEqual(store.status['window_days'],30)
+                self.assertEqual(store.status['complete_days'],29 if fail else 30)
+                self.assertEqual((root/f'{days[0]}.json').exists(),fail)
+                self.assertTrue((root/f'{days[2]}.json').exists())
+                self.assertTrue((root/'notes.json').exists())
 
     def test_turnover_only_from_unambiguous_daily_disclosure(self):
         ctx=dict(turnover=None)

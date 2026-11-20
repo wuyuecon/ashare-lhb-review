@@ -30,7 +30,15 @@ def save(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name+'.'+uuid.uuid4().hex+'.tmp')
     tmp.write_text(json.dumps(value, ensure_ascii=False, allow_nan=False), 'utf-8')
-    tmp.replace(path)
+    # Windows读文件或扫描程序可能短暂占用目标，稍后重试原子替换。
+    for attempt in range(5):
+        try:
+            tmp.replace(path)
+            break
+        except PermissionError:
+            if attempt == 4:
+                raise
+            time.sleep(.05*(attempt+1))
 
 
 def trade_days(end, count=WINDOW):
