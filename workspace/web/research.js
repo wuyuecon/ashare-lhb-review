@@ -61,6 +61,8 @@ if(typeof document!=='undefined')(()=>{
   const state={day:null,review:null,code:null,study:null,selected:null,period:'daily',include:false,lowAll:false,repeatAll:false,version:0,studyVersion:0,busy:false};
   const stock=r=>`<button class="stock-name" data-study="${E(r.code)}">${E(r.name)}</button><small>${E(r.code)}</small>`;
   const change=n=>`<span class="${C(n)}">${P(n)}</span>`;
+  const count=(n,unit)=>n==null?'—':n+unit;
+  const phasePoolCheck=pool=>!pool||pool.status==='missing'?'缺数据':pool.status==='partial'?`核验 ${pool.checked}/${pool.total}`:'已核验';
   const empty=(text,n=1)=>`<tr><td colspan="${n}" class="empty">${E(text)}</td></tr>`;
   const table=(headers,body,cls='')=>`<table class="research-table ${cls}"><thead><tr>${headers.map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table>`;
   async function get(url,options){const r=await fetch(url,{cache:'no-store',...options});const b=await r.json();if(!r.ok)throw Error(b.error||'请求失败');return b;}
@@ -78,8 +80,24 @@ if(typeof document!=='undefined')(()=>{
     $('research-status').textContent=`龙虎榜 ${v.complete_days}/${v.window_days} 日已归档 · ${v.window_start} — ${v.window_end} · 截至复盘日的涨停池已核验 ${verified}/${v.observed_days} 日${sync.running?` · ${sync.stage} ${sync.done}/${sync.total}`:''}${sync.errors?.length?` · ${sync.errors.length}项补数失败，可重试`:''}`;
     $('sync-window').disabled=Boolean(sync.running);
     const p=v.phase;
-    $('phase-summary').innerHTML=`<div class="phase-verdict"><div class="kicker">本日观察</div><strong>${E(p.label)}</strong><p>${p.evidence.map(E).join('<br>')}</p></div><div class="phase-stat"><span>此前高位晋级</span><strong>${p.high_promoted??'—'}<small> / ${p.high_count??'—'}</small></strong><p>此前 ≥ ${p.threshold??'—'} 板 · ${P(p.high_rate)}</p></div><div class="phase-stat"><span>此前1–2板晋级</span><strong>${p.low_promoted??'—'}<small> / ${p.low_count??'—'}</small></strong><p>全部低板样本 · ${P(p.low_rate)}</p></div><div class="phase-stat"><span>今日高度 / 首板数</span><strong>${p.highest??'—'}<small>板 / ${p.first_count??'—'}只</small></strong><p>主板非ST · 完整涨停池</p></div>`;
-    $('phase-table').innerHTML=table(['交易日','高位晋级','高位涨幅中位数','跌幅≥5% / 行情样本','低板晋级','昨日断板股反馈','观察'],v.phases.map(r=>`<tr><td>${r.date.slice(5)}</td><td>${r.high_promoted??'—'}/${r.high_count??'—'} <small>${P(r.high_rate)}</small></td><td>${change(r.high_median)}</td><td>${r.high_deep??'—'} / ${r.high_quotes}</td><td>${r.low_promoted??'—'}/${r.low_count??'—'} <small>${P(r.low_rate)}</small></td><td>${change(r.broken_median)}<small>行情 ${r.broken_quotes}/${r.broken_count??'—'}</small></td><td>${E(r.label)}</td></tr>`).join(''));
+    const pools=p.pool_checks;
+    const coverage=pools?`当日${phasePoolCheck(pools.today)} · 前日${phasePoolCheck(pools.previous)}`:'';
+    const tentative=p.label==='涨停池部分核验'?' · 暂列':'';
+    $('phase-summary').innerHTML=`<div class="phase-verdict"><div class="kicker">本日观察</div><strong>${E(p.label)}</strong><p>${E(coverage)}${coverage?'<br>':''}${p.evidence.map(E).join('<br>')}</p></div>
+      <div class="phase-stat"><span>此前高位晋级${tentative}</span><strong>${p.high_promoted??'—'}<small> / ${p.high_count??'—'}</small></strong><p>此前 ≥ ${p.threshold??'—'} 板 · ${P(p.high_rate)}</p></div>
+      <div class="phase-stat"><span>此前1–2板晋级${tentative}</span><strong>${p.low_promoted??'—'}<small> / ${p.low_count??'—'}</small></strong><p>${P(p.low_rate)}</p></div>
+      <div class="phase-stat"><span>今日高度 / 首板数</span><strong>${count(p.highest,'板')}<small> / ${count(p.first_count,'只')}</small></strong><p>主板非ST${pools?' · '+E(phasePoolCheck(pools.today)):''}</p></div>`;
+    const rows=v.phases.map(r=>{
+      const checks=r.pool_checks;
+      const brokenPending=checks&&(checks.previous.status==='partial'||checks.earlier.status==='partial');
+      return `<tr><td>${r.date.slice(5)}</td><td>${count(r.highest,'板')} / ${count(r.first_count,'只')}</td>
+        <td>${r.high_promoted??'—'}/${r.high_count??'—'} <small>${P(r.high_rate)}</small></td>
+        <td>${change(r.high_median)}<small>行情 ${r.high_quotes}/${r.high_count??'—'}</small></td>
+        <td>${r.high_deep??'—'} / ${r.high_quotes}</td><td>${r.low_promoted??'—'}/${r.low_count??'—'} <small>${P(r.low_rate)}</small></td>
+        <td>${change(r.broken_median)}<small>行情 ${r.broken_quotes}/${r.broken_count??'—'}${brokenPending&&r.broken_count!=null?' · 暂列':''}</small></td>
+        <td>${E(r.label)}${checks?`<small>当日${E(phasePoolCheck(checks.today))} · 前日${E(phasePoolCheck(checks.previous))}</small>`:''}</td></tr>`;
+    });
+    $('phase-table').innerHTML=table(['交易日','最高板 / 首板数','高位晋级','高位涨幅中位数','跌幅≥5% / 行情样本','低板晋级','昨日断板股反馈','观察'],rows.join(''));
     renderHigh();renderLowOptions();renderLow();renderRepeat();
   }
   function relayRows(rows){return rows.map(r=>`<tr><td>${stock(r)}<span class="badge">${r.new_high?'今日新晋高位':r.broken_from_height?`断板前${r.broken_from_height}板`:'此前高位样本'}</span></td><td>${H(r.previous_height)} → ${H(r.height)}<small>${change(r.change)}</small></td><td>${P(r.prior5)} / ${P(r.prior10)}</td><td class="wrap">${E(r.style)}<small>量比 ${N(r.volume_ratio,2)} · 换手 ${P(r.turnover)}${r.first?' · 首封 '+E(r.first):''}</small></td><td class="seat-preview">${coreSeats(r.events)}</td></tr>`).join('');}
@@ -89,8 +107,9 @@ if(typeof document!=='undefined')(()=>{
     $('high-count').textContent=`此前高位 ${v.high.length} 只 · 今日新晋 ${(v.new_high||[]).length} 只`;
     const heads=['股票','梯队变化 / 当日反馈','此前5日 / 10日涨幅','股票当日特征','单日买榜研究席位 · 前2席'];
     $('high-table').innerHTML=table(heads,relayRows(rows)||empty(v.market_coverage[v.date]?'当前无可核验高位样本':'涨停池缺失，暂不判定高位梯队',5));
-    $('broken-title').textContent=`昨日断板的高位股，今天如何反馈 · ${v.phase.broken_count??'待核验'}${v.phase.broken_count!=null?'只':''}`;
-    $('broken-table').innerHTML=table(heads,relayRows(v.broken)||empty(v.phase.broken_count===0?'该日没有符合此前高位定义的昨日断板样本':'前序涨停池不足，断板样本待核验',5));
+    const brokenCount=Object.hasOwn(v,'broken_count')?v.broken_count:v.phase.broken_count;
+    $('broken-title').textContent=`昨日断板的高位股，今天如何反馈 · ${brokenCount??'待核验'}${brokenCount!=null?'只':''}`;
+    $('broken-table').innerHTML=table(heads,relayRows(v.broken)||empty(brokenCount===0?'该日没有符合此前高位定义的昨日断板样本':'前序涨停池不足，断板样本待核验',5));
   }
   function renderLowOptions(){
     const prior=$('low-group').value;const groups=new Map();

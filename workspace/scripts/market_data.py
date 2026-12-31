@@ -30,8 +30,9 @@ def checked_date(value):
     if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', value):
         raise ValueError('日期格式应为 YYYY-MM-DD')
     d = date.fromisoformat(value)
-    if d >= now().date():
-        raise ValueError('请选择今天之前的日期；本看板用于上一交易日复盘')
+    at = now()
+    if d > at.date() or (d == at.date() and at.hour < 20):
+        raise ValueError('当天龙虎榜在北京时间20:00后开放，请先查看上一交易日')
     if d < date(2017, 1, 1):
         raise ValueError('本看板支持2017年起的日期')
     return d.isoformat()
@@ -87,6 +88,14 @@ def previous_trade_day(today=None, calendar=None):
             return d.isoformat()
         d -= timedelta(days=1)
     raise ValueError('交易日历异常')
+
+
+def latest_review_day(at=None, calendar=None):
+    """20:00起纳入当日，休市日仍回退到最近交易日。"""
+    at = at or now()
+    # previous_trade_day始终严格向前，历史窗口不受晚间切换影响。
+    boundary = at.date() + timedelta(days=1) if at.hour >= 20 else at.date()
+    return previous_trade_day(boundary, calendar)
 
 
 def number(value):
@@ -289,7 +298,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--date')
     args = parser.parse_args()
-    day = checked_date(args.date or previous_trade_day())
+    day = checked_date(args.date or latest_review_day())
     store = Store()
     store.refresh(day)
     result = store.get(day)

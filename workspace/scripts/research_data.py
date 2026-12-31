@@ -11,7 +11,7 @@ import time
 import uuid
 import requests
 
-from market_data import ROOT, CACHE, now, previous_trade_day, collect, number
+from market_data import ROOT, CACHE, now, previous_trade_day, latest_review_day, collect, number
 
 RESEARCH = CACHE / 'research'
 SIBLING = ROOT.parent / '每日涨停板分析/workspace/cache'
@@ -119,18 +119,21 @@ def verify_pool(pool, prices, days):
     for row in pool['items']:
         bars=prices.get(row['code'],{})
         a,b=bars.get(before),bars.get(day)
-        if a and b:
+        expected = row.get('pct')
+        if a and b and expected is not None:
             checked+=1
             # 核对涨幅而非绝对复权价格，避免历史除权引发误报。
             actual=(b['close']/a['close']-1)*100
-            if row.get('pct') is not None and abs(actual-row['pct'])>.4:
+            if abs(actual-expected)>.4:
                 mismatches.append(row['code'])
     if mismatches:
         return dict(pool,status='missing',error='历史池与对应日期行情不符：'+','.join(mismatches[:6]))
     if pool.get('status')=='ok':
         return dict(pool,quote_checked=checked)
-    if checked!=len(pool['items']) or not checked:
+    if not checked:
         return dict(pool,status='missing',error=f'历史池日期核验不足：{checked}/{len(pool["items"])}')
+    if checked!=len(pool['items']):
+        return dict(pool,status='partial',quote_checked=checked,error=f'历史池日期核验不足：{checked}/{len(pool["items"])}')
     return dict(pool,status='ok',quote_checked=checked,verification='历史涨停池与对应日期前复权日涨幅逐股核对')
 
 
@@ -185,7 +188,7 @@ def load_inputs(end, cache=CACHE):
     for p in (research/'prices').glob('*.json'):
         value=read(p,{})
         prices[p.stem]={b['date']:b for b in value.get('bars',[]) if b['date']<=end}
-    pools={d:verify_pool(p,prices,context) for d,p in raw_pools.items()}
+    pools={d:verify_pool(p,prices,context) if p and p.get('date')==d else None for d,p in raw_pools.items()}
     return window,context,records,pools,prices
 
 
@@ -207,6 +210,14 @@ def quote_for(code, day, context, prices):
 def valid_items(pools, day):
     pool=pools.get(day)
     return {r['code']:r for r in pool['items'] if mainboard(r['code'],r['name'])} if pool and pool.get('status')=='ok' else None
+
+
+def phase_items(pools, day):
+    pool=pools.get(day) or {}
+    if pool.get('status')=='partial':
+        # 01可展示来源池统计并标注核验范围。其他模块继续只用通过核验的池。
+        return {r['code']:r for r in pool['items'] if mainboard(r['code'],r['name'])}
+    return valid_items(pools,day)
 
 
 def high_cohort(items):
@@ -245,38 +256,49 @@ def stock_context(code, name, day, context, pools, prices):
                 industry=(row or prior or {}).get('industry'),volume_ratio=q['volume_ratio'],style=style)
 
 
-def daily_phase(day, context, pools, prices):
+def daily_phase(day, context, pools, prices, *, allow_partial=False):
     idx=context.index(day)
-    current=valid_items(pools,day)
-    before=valid_items(pools,context[idx-1]) if idx else None
+    previous_day=context[idx-1] if idx else None
+    items_for=phase_items if allow_partial else valid_items
+    current=items_for(pools,day)
+    before=items_for(pools,previous_day)
+    pool_checks={}
+    for key, d in [('today',day),('previous',previous_day),('earlier',context[idx-2] if idx>=2 else None)]:
+        pool=pools.get(d) or {}
+        pool_checks[key]=dict(status=pool.get('status','missing'),checked=pool.get('quote_checked'),total=len(pool.get('items',[])))
     high,threshold=high_cohort(before)
     low=[r for r in before.values() if 1<=r['height']<=2] if before is not None else None
     result=dict(date=day,threshold=threshold,high_count=len(high) if high is not None else None,
                 low_count=len(low) if low is not None else None,high_promoted=None,low_promoted=None,
                 high_rate=None,low_rate=None,high_median=None,high_quotes=0,high_deep=None,
                 broken_median=None,broken_count=None,broken_quotes=0,first_count=None,highest=None,
-                label='数据待核验',evidence=[],high=[],broken=[])
+                label='数据待核验',evidence=[],high=[],broken=[],pool_checks=pool_checks)
     if current is not None:
         result.update(first_count=sum(r['height']==1 for r in current.values()),highest=max((r['height'] for r in current.values()),default=0))
     if high is not None:
         result['high']=[stock_context(r['code'],r['name'],day,context,pools,prices) for r in high]
         changes=[r['change'] for r in result['high'] if r['change'] is not None]
         result.update(high_median=median(changes) if changes else None,high_quotes=len(changes),
-                      high_deep=sum(x<=-5 for x in changes) if len(changes)==len(high) else None)
+                      high_deep=sum(x<=-5 for x in changes) if len(changes)==len(high) or (allow_partial and changes) else None)
     if current is not None and before is not None:
         for key,rows in [('high',high),('low',low)]:
             promoted=sum(r['code'] in current and current[r['code']]['height']==r['height']+1 for r in rows)
             result[key+'_promoted']=promoted
             result[key+'_rate']=100*promoted/len(rows) if rows else None
     if idx>=2 and before is not None:
-        oldhigh,_=high_cohort(valid_items(pools,context[idx-2]))
+        oldhigh,_=high_cohort(items_for(pools,context[idx-2]))
         if oldhigh is not None:
             broken=[r for r in oldhigh if r['code'] not in before]
             result['broken']=[dict(stock_context(r['code'],r['name'],day,context,pools,prices),broken_from_height=r['height']) for r in broken]
             changes=[r['change'] for r in result['broken'] if r['change'] is not None]
             result.update(broken_count=len(broken),broken_quotes=len(changes),broken_median=median(changes) if changes else None)
     if current is None or before is None:
-        result['evidence']=['当日或前一交易日涨停池缺失，不能计算晋级比例。']
+        missing='、'.join(label for rows,label in [(current,'当日'),(before,'前一交易日')] if rows is None)
+        result['evidence']=[f'{missing}涨停池缺少可用核验，晋级率暂未计算。']
+        return result
+    if any(pool_checks[key]['status']=='partial' for key in ('today','previous')):
+        result['label']='涨停池部分核验'
+        result['evidence']=['板数和晋级率按来源涨停池暂列。完成核验后再判断高低位演变。']
         return result
     if not high or len(high)<3 or result['high_quotes']!=len(high):
         result['label']='高位样本不足'
@@ -296,11 +318,12 @@ def daily_phase(day, context, pools, prices):
 def classify_phases(phases):
     # 与此前5个可用交易日比较；不使用所选日之后信息。
     for i,row in enumerate(phases):
-        trailing=[p['low_rate'] for p in phases[max(0,i-5):i] if p['low_rate'] is not None]
+        trailing=[p['low_rate'] for p in phases[max(0,i-5):i]
+                  if p['low_rate'] is not None and p['label']!='涨停池部分核验']
         base=median(trailing) if len(trailing)>=3 else None
         row['low_baseline']=base
         strong=base is not None and row['low_rate'] is not None and row['low_count']>=5 and row['low_rate']>base
-        if base is not None and row['low_rate'] is not None:
+        if base is not None and row['low_rate'] is not None and row['label']!='涨停池部分核验':
             row['evidence'].append(f'此前1–2板晋级率{row["low_rate"]:.1f}%，前5日可用中位数{base:.1f}%。')
         if row['label']=='高位走弱迹象' and strong:
             row['label']='高低切换候选'
@@ -317,8 +340,9 @@ def build_review(day, end, cache=CACHE):
     if day not in window:
         raise ValueError('请选择保留窗口内的交易日')
     observed=[d for d in window if d<=day]
-    phases=classify_phases([daily_phase(d,context,pools,prices) for d in observed])
+    phases=classify_phases([daily_phase(d,context,pools,prices,allow_partial=True) for d in observed])
     current=phases[-1]
+    detail=daily_phase(day,context,pools,prices)
     membership=themes_for(day)
     daily_events=defaultdict(list)
     for e in (records.get(day) or {}).get('events',[]):
@@ -326,8 +350,8 @@ def build_review(day, end, cache=CACHE):
     def enrich(row):
         events=daily_events.get(row['code'],[])
         return dict(disclosed_turnover(row,events),events=events,themes=membership.get(row['code'],[]))
-    high=[enrich(r) for r in current['high']]
-    broken=[enrich(r) for r in current['broken']]
+    high=[enrich(r) for r in detail['high']]
+    broken=[enrich(r) for r in detail['broken']]
     items=valid_items(pools,day)
     high_codes={r['code'] for r in high}
     new_high=[dict(enrich(stock_context(r['code'],r['name'],day,context,pools,prices)),new_high=True)
@@ -359,7 +383,7 @@ def build_review(day, end, cache=CACHE):
     coverage={d:bool(records.get(d) and records[d].get('date')==d) for d in window}
     return dict(date=day,window_days=WINDOW,window_start=window[0],window_end=end,window_dates=window,observed_days=len(observed),
                 coverage=coverage,complete_days=sum(coverage.values()),phases=phases[-5:],phase=current,
-                high=high,new_high=new_high,broken=broken,low=lows,recurring=recurring,
+                high=high,new_high=new_high,broken=broken,broken_count=detail['broken_count'],low=lows,recurring=recurring,
                 market_coverage={d:bool(valid_items(pools,d) is not None) for d in observed},
                 pool_error=(pools.get(day) or {}).get('error'),theme_coverage=len(membership),
                 rules='主板非ST；高位＝前日板数≥max(3,前日最高板−1)；低板＝当日1–2板，另列此前5日涨幅。观察标签是可核对的描述规则，不是买卖信号。')
@@ -386,6 +410,7 @@ class ResearchStore:
         self.lock=threading.Lock()
         self.running=False
         self.last_started=0
+        self.last_end=None
         self.status=read(self.research/'sync.json',{})
         self.memo={}
 
@@ -396,9 +421,9 @@ class ResearchStore:
 
     def ensure(self,end,force=False):
         with self.lock:
-            if self.running or time.monotonic()-self.last_started<(60 if force else 1800):
+            if self.running or (end == self.last_end and time.monotonic()-self.last_started<(60 if force else 1800)):
                 return
-            self.running=True;self.last_started=time.monotonic()
+            self.running=True;self.last_started=time.monotonic();self.last_end=end
         threading.Thread(target=self.sync,args=(end,),daemon=True).start()
 
     def sync(self,end):
@@ -469,4 +494,4 @@ class ResearchStore:
 
 
 if __name__=='__main__':
-    store=ResearchStore();store.sync(previous_trade_day());print(json.dumps(store.status,ensure_ascii=True))
+    store=ResearchStore();store.sync(latest_review_day());print(json.dumps(store.status,ensure_ascii=True))

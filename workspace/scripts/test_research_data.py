@@ -162,6 +162,38 @@ class ResearchTests(unittest.TestCase):
         self.assertEqual(r.verify_pool(pool,prices,self.days)['status'],'ok')
         self.assertEqual(r.verify_pool(pool,{},self.days)['status'],'missing')
 
+    def test_review_shows_partial_pool_only_in_phase_summary(self):
+        a,b=self.days[-2:]
+        earlier=self.days[-3]
+        pools={
+            a:dict(date=a,status='pending',items=[
+                dict(code='600001',name='已核对',height=1,pct=10),
+                dict(code='600002',name='缺日线',height=4,pct=10),
+            ]),
+            b:dict(date=b,status='pending',items=[
+                dict(code='600001',name='已核对',height=2,pct=10),
+                dict(code='600003',name='缺日线',height=1,pct=10),
+            ]),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            for day,pool in pools.items():
+                r.save(root/'research/pools'/f'{day}.json',pool)
+            r.save(root/'research/prices/600001.json',dict(bars=[
+                dict(date=earlier,close=10,volume=100),
+                dict(date=a,close=11,volume=100),
+                dict(date=b,close=12.1,volume=100),
+            ]))
+            review=r.build_review(b,b,root)
+        phase=review['phase']
+        self.assertEqual(phase['pool_checks']['today'],dict(status='partial',checked=1,total=2))
+        self.assertEqual((phase['highest'],phase['first_count']), (2,1))
+        self.assertEqual((phase['low_promoted'],phase['low_count']), (1,1))
+        self.assertEqual(phase['label'],'涨停池部分核验')
+        self.assertIsNone(phase['high_median'])
+        self.assertFalse(review['market_coverage'][b])
+        self.assertEqual(review['low'],[])
+
     def test_theme_snapshot_cannot_travel_backward(self):
         with tempfile.TemporaryDirectory() as tmp,patch.object(r,'SIBLING',Path(tmp)):
             d=self.days[-1]

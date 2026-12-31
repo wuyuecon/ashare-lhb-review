@@ -23,7 +23,7 @@ class CalendarTests(unittest.TestCase):
             m.previous_trade_day(date(2027,1,5),self.cal)
 
     def test_bad_future_paths_rejected(self):
-        for value in ['../../a','2026-2-03','2026-02-30',m.now().date().isoformat(),'2099-01-01']:
+        for value in ['../../a','2026-2-03','2026-02-30','2099-01-01']:
             with self.assertRaises(ValueError):
                 m.checked_date(value)
 

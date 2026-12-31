@@ -3,7 +3,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 import json
 import threading
-from market_data import ROOT, Store, checked_date, previous_trade_day, now
+from market_data import ROOT, Store, checked_date, latest_review_day, now
 from research_data import ResearchStore, trade_days, WINDOW
 import re
 
@@ -38,7 +38,7 @@ def handler(store, research=None):
                 return self.send({'app': APP})
             if url.path == '/api/meta':
                 try:
-                    default, error = previous_trade_day(), None
+                    default, error = latest_review_day(), None
                 except ValueError as exc:
                     default, error = None, str(exc)
                 dates = list(reversed(trade_days(default))) if default else []
@@ -47,7 +47,7 @@ def handler(store, research=None):
                 try:
                     params=parse_qs(url.query)
                     day=checked_date(params.get('date',[''])[0])
-                    end=previous_trade_day()
+                    end=latest_review_day()
                     if day not in trade_days(end):
                         raise ValueError(f'请选择最近{WINDOW}个交易日范围内的日期')
                     research.ensure(end)
@@ -65,7 +65,7 @@ def handler(store, research=None):
             if url.path == '/api/day':
                 try:
                     day = checked_date(parse_qs(url.query).get('date',[''])[0])
-                    if day not in trade_days(previous_trade_day()):
+                    if day not in trade_days(latest_review_day()):
                         raise ValueError(f'请选择最近{WINDOW}个交易日范围内的日期')
                 except ValueError as exc:
                     return self.send({'error':str(exc)},400)
@@ -82,12 +82,12 @@ def handler(store, research=None):
                 return self.send({'error':'origin rejected'},403)
             url = urlsplit(self.path)
             if url.path == '/api/sync':
-                research.ensure(previous_trade_day(),force=True)
+                research.ensure(latest_review_day(),force=True)
                 return self.send({'accepted':True},202)
             if url.path == '/api/refresh':
                 try:
                     day = checked_date(parse_qs(url.query).get('date',[''])[0])
-                    if day not in trade_days(previous_trade_day()):
+                    if day not in trade_days(latest_review_day()):
                         raise ValueError(f'请选择最近{WINDOW}个交易日范围内的日期')
                 except ValueError as exc:
                     return self.send({'error':str(exc)},400)
@@ -110,7 +110,7 @@ def main():
         last_refresh = None
         while not stop.is_set():
             try:
-                day = previous_trade_day()
+                day = latest_review_day()
                 # 初次启动、跨日以及每半小时复核一次来源；缓存保留真实获取时间。
                 slot = (day, now().hour, now().minute//30)
                 if slot != last_refresh:

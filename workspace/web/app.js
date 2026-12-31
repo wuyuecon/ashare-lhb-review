@@ -89,7 +89,7 @@ async function loadDay(day,clear=true){
   const version=++state.version;
   if(clear){state.day=day;state.data=null;state.selected=null;render();}
   if(clear) window.dispatchEvent(new CustomEvent('lhb-date',{detail:{day}}));
-  $('date').value=day;$('display-date').textContent=day;$('mode-label').textContent=state.follow?'上一交易日':'历史复盘';
+  $('date').value=day;$('display-date').textContent=day;$('mode-label').textContent=state.follow?'最新交易日':'历史复盘';
   dateControls();
   try{
     const result=await json('/api/day?date='+encodeURIComponent(day));

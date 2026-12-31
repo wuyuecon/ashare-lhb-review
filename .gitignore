@@ -1,13 +1,37 @@
-# Runtime data and local validation are never published.
-workspace/cache/
-workspace/validation/
-workspace/data/exchange_holidays_*.json
-workspace/scripts/probe*.py
-workspace/scripts/validate_research.py
-发布准备/
+# Runtime records, snapshots and local validation
+/workspace/cache/
+/收盘数据/
+/workspace/validation/
+/workspace/scripts/probe*.py
+/workspace/scripts/validate_research.py
+/发布准备/
+
+# Only the bundled exchange calendars belong in source control.
+/workspace/data/*
+!/workspace/data/exchange_holidays.json
+!/workspace/data/exchange_holidays_2027.json
+
+# Exports and private material, including copies outside cache/
+收盘看板.html
+*.raw.json
+*.csv
+*.xlsx
+*.xls
+*.xlsm
+*.pdf
+*.pem
+*.key
+*.pfx
+*.local
+*.bak
+
+# Development environment and logs
 .venv/
 venv/
 __pycache__/
+.pytest_cache/
+.vscode/
+.idea/
 *.py[cod]
 .env
 .env.*
